@@ -8,7 +8,7 @@ Status: implemented
 
 ## 决策
 
-原生改名复用 sessionTitle 服务，按 session ID 从原生 Session store 获取对象，缺失时才查询已有 Agent.session。改名后核对同一对象、cwd 和原生标题；无法确认时返回未知结果，不重放写入。不调用会恢复冷 Agent 的 sessionController.rename，也不编辑历史文件。
+原生改名复用 sessionTitle 服务，按 session ID 从原生 Session store 获取对象，缺失时才查询已有 Agent.session。改名后核对同一对象、cwd 和原生标题；无法确认时返回未知结果，不重放写入。不调用会恢复冷 Agent 的 sessionController.rename，也不编辑历史文件。派发前读取原标题服务当前 maxTitleBytes；对原服务会折叠的空白、去除的控制字符和超出 UTF-8 字节预算的标题明确拒绝。无法确认原生上限时也不写入，避免原服务截断后留下永远不能与请求原文一致的未知回执。上限来自当前原服务，不猜默认值。
 
 新建保持原生 create 路径；请求含模型时，在返回 ready 前调用既有 settings/selectModel 并核验结果。此过程不发送 prompt。状态声明 createModels，消息修订提升至 10，供网关拒绝旧插件静默忽略模型。未指定模型的原有调用保持原生默认。
 

@@ -16,7 +16,7 @@ test('native metadata actions preserve cwd and never resume a cold session',asyn
     async attachSession(id){calls.push(['attach',this.id,id]);if(!ignoreAttach&&!this.sessionIds.includes(id))this.sessionIds.push(id);},
     async detachSession(id){calls.push(['detach',this.id,id]);this.sessionIds=this.sessionIds.filter(value=>value!==id);}});
   const workspaces=[workspace('same',cwd),workspace('different',other)];
-  const titles={rename(session,title){calls.push(['rename',session.id,title]);if(!ignoreRename)row.projections.values.title=title;return {title};}};
+  const titles={config:{maxTitleBytes:32},rename(session,title){calls.push(['rename',session.id,title]);if(!ignoreRename)row.projections.values.title=title;return {title};}};
   const forbidden=()=>{throw Error('Metadata must not activate a session');};
   const ctx={agents,sessions,sessionController:{list:async()=>({items:[row]}),rename:forbidden,create:forbidden,prompt:forbidden},
     workspaceRegistry:{list:()=>workspaces,get:id=>workspaces.find(w=>w.id===id)},
@@ -41,6 +41,11 @@ test('native metadata actions preserve cwd and never resume a cold session',asyn
     assert.equal(agents.size,0,'A native metadata change never creates an Agent');
     for(const title of [null,{},'', 'x'.repeat(121),'a\nb','a\u0000b'])assert.equal((await request('rename',{title})).status,400);
     assert.equal(calls.length,1);
+    for(const title of ['two  spaces','a\u0080b','a\u200bb','测'.repeat(11)])assert.equal((await request('rename',{title})).notSent,true);
+    assert.equal(calls.length,1,'Native normalization limits are checked before writing');
+    delete titles.config.maxTitleBytes;
+    assert.equal((await request('rename',{title:'No limit'})).notSent,true);
+    titles.config.maxTitleBytes=32;
     ignoreRename=true;
     assert.match((await request('rename',{title:'Unconfirmed'})).error,/结果待核对/);
     assert.equal(calls.length,2,'A failed readback never retries the mutation');
