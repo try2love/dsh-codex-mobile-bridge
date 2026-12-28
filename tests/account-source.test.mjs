@@ -40,7 +40,7 @@ test('account provenance follows the active native custom credential reference w
     assert.deepEqual(account.current,account.sources[1]);
     assert.deepEqual(described,['CUSTOM_PRIVATE_KEY']);
     assert.equal(account.currentModel,'custom-provider/private-model');
-    assert.equal((await call('status')).bridgeRevision,11);
+    assert.equal((await call('status')).bridgeRevision,13);
     for(const value of ['env','project-env','user-env',undefined,'unrecognized']){
       source=value;account=await call('account');
       assert.equal(account.current.credentialSource,value===undefined||value==='unrecognized'?'unknown':value);
