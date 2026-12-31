@@ -185,13 +185,19 @@ export async function apply(ctx,config){
   };
   const permissionState=row=>{const catalog=ctx.permissionPresets.catalog(),mode=values(row).permissions?.currentValue||catalog.defaultPreset,option=catalog.options.find(o=>o.value===mode);return {permissionMode:mode,permissionLabel:localized(option?.label||option?.name)||mode};};
   const normalize=row=>{const v=values(row),m=v.modelSelection?.next||v.modelSelection?.lastUsed||ctx.get?.('agentDefaultModel')?.currentSelection()||{};return {id:row.sessionId,capabilities:capabilities(row),title:v.title||'新会话',cwd:row.cwd||'',backend:'deepseek',mode:'desktop',connectionState:typeof ctx.agents?.get!=='function'?'unknown':ctx.agents.get(row.sessionId)?'ready':'detached',status:typeof row.running==='boolean'?(row.running?'active':'idle'):'unknown',runtimeKnown:typeof row.running==='boolean',updatedAt:row.updatedAt,model:m.provider&&m.model?m.provider+'/'+m.model:'',effort:m.reasoningEffort||'',...membership(row),...permissionState(row),...workState(row),contextUsage:contextUsage(row),requests:[...questions.values()].filter(q=>q.sid===row.sessionId).map(q=>q.public)};};
+  const workspacePath=workspace=>{
+    if(workspace?.defaultEnvironmentId){
+      return ctx.workspaceRegistry.environments?.mainDirectory?.(workspace.defaultEnvironmentId);
+    }
+    return workspace?.path;
+  };
   const organization=async row=>{
     if(!workspaceCapable())throw Error('当前 Harness 未提供已确认的原生项目接口');
     const cwd=await realpath(row.cwd),projects=[],members=[];
     for(const workspace of ctx.workspaceRegistry.list()){
       if(workspace.sessionIds.includes(row.sessionId))members.push(workspace.id);
-      let path;try{path=await realpath(workspace.path);}catch{continue;}
-      if(path===cwd)projects.push({id:workspace.id,title:workspace.title||workspace.path});
+      let path;try{path=await realpath(workspacePath(workspace));}catch{continue;}
+      if(path===cwd)projects.push({id:workspace.id,title:workspace.title||path});
     }
     if(members.length>1)throw Error('原生项目成员关系不唯一，请先在原客户端核对');
     return {projectId:members[0]||null,projects,scope:'native',identity:{id:row.sessionId,cwd:row.cwd}};
@@ -334,7 +340,15 @@ export async function apply(ctx,config){
     }
     if(action==='account')return account(sid);
     if(action==='list')return {connected:true,sessions:(await list()).filter(r=>r.origin!=='subagent').map(r=>({...normalize(r),archived:(ctx.workspaceRegistry.archivedSessionIds||[]).includes(r.sessionId)})).sort((a,b)=>Number(a.archived)-Number(b.archived))};
-    if(action==='projects'){const seen=new Map();for(const row of await list())if(row.cwd)seen.set(row.cwd,{key:row.cwd,cwd:row.cwd,name:row.cwd.replaceAll('\\','/').split('/').pop()});for(const w of ctx.workspaceRegistry.list())seen.set(w.path,{key:w.path,cwd:w.path,name:w.title||w.name||w.path,workspaceId:w.id});return {projects:[...seen.values()]};}
+    if(action==='projects'){
+      const seen=new Map();
+      for(const {cwd} of await list())if(cwd)seen.set(cwd,{key:cwd,cwd,name:cwd.replaceAll('\\','/').split('/').pop()});
+      for(const w of ctx.workspaceRegistry.list()){
+        let cwd;try{cwd=workspacePath(w);}catch{continue;}
+        if(cwd)seen.set(cwd,{key:cwd,cwd,name:w.title||w.name||cwd,workspaceId:w.id});
+      }
+      return {projects:[...seen.values()]};
+    }
     if(action==='create'){
       let project;
       if(body.projectDirectory){
@@ -348,7 +362,7 @@ export async function apply(ctx,config){
       if(typeof ctx.workspaceRegistry.resolveByPath!=='function'||typeof ctx.workspaceRegistry.create!=='function')throw Error('当前 Harness 不支持原生项目关联，请更新 Harness 后重试');
       const canonical=await realpath(project.cwd);
       const workspace=await ctx.workspaceRegistry.resolveByPath(canonical)||await ctx.workspaceRegistry.create(canonical);
-      if(!workspace?.id||workspace.path!==canonical)throw Error('原生项目目录未确认，请在 Harness 检查工作区');
+      if(!workspace?.id||workspacePath(workspace)!==canonical)throw Error('原生项目目录未确认，请在 Harness 检查工作区');
       const result=await ctx.sessionController.create({sessionId:'session-'+body.id,workspaceId:workspace.id});
       if(body.model!==undefined)await dispatch('settings',result.sessionId,{model:body.model,
         ...(body.effort!==undefined?{effort:body.effort}:{}),...(body.manualModel?{manualModel:true}:{}),...(body.manualEffort?{manualEffort:true}:{})});
@@ -392,7 +406,7 @@ export async function apply(ctx,config){
         // Tauri variants can relax attachSession's cwd check. Enforce the
         // original directory here even when the native registry accepts more.
         const target=body.projectId===null?null:ctx.workspaceRegistry.get(body.projectId);
-        if(target&&await realpath(target.path)!==await realpath(row.cwd))return {notSent:true,message:'项目目录已变化，未执行修改'};
+        if(target&&await realpath(workspacePath(target))!==await realpath(row.cwd))return {notSent:true,message:'项目目录已变化，未执行修改'};
         if(body.projectId!==null&&!target)return {notSent:true,message:'项目已不存在，未执行修改'};
         if(target)await target.attachSession(sid);
         if(before.projectId)await ctx.workspaceRegistry.get(before.projectId).detachSession(sid);

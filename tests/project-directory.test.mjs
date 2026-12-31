@@ -50,6 +50,15 @@ try{
   assert.equal((await request('create',{id:'changed-directory',projectDirectory:{...projectDirectory,inode:identity.ino+1}})).status,400);
   assert.equal((await request('create',{id:'missing-directory',projectDirectory:{...projectDirectory,cwd:join(cwd,'missing')}})).status,400);
   assert.equal(calls.length,before);
+  delete workspaces[0].path;
+  workspaces[0].defaultEnvironmentId='env';
+  ctx.workspaceRegistry.environments={mainDirectory:id=>{assert.equal(id,'env');return cwd;}};
+  ctx.workspaceRegistry.resolveByPath=async path=>path===cwd?workspaces[0]:undefined;
+  assert.equal((await(await request('projects')).json()).projects[0].cwd,cwd);
+  assert.equal((await request('create',{id:'environment',projectDirectory})).status,200);
+  ctx.workspaceRegistry.environments.mainDirectory=()=>folder;
+  assert.equal((await request('create',{id:'wrong-root',projectDirectory})).status,400);
+  assert.equal(calls.length,before+1);
 }finally{
   for(const dispose of disposers.reverse())await dispose();
   await rm(folder,{recursive:true,force:true});
