@@ -281,19 +281,20 @@ export async function apply(ctx,config){
       finally{questions.delete(id);changed(req.agent.id);controller.abort();original?.removeEventListener('abort',abort);req.signal=original;}
     },{prepend:true,global:true});
   }
-  function lifecycle(){
+  function lifecycle(revision=manualProtocol.preferredRevision){
       // The runtime registry includes child agents omitted from the chat list.
       // This snapshot is requested only before a native quit/restart.
-      if(typeof ctx.agents.list!=='function')return {connected:true,bridgeRevision:8,complete:false,sessions:[]};
+      const snapshot={connected:true,bridgeRevision:revision,complete:false,sessions:[]};
+      if(typeof ctx.agents.list!=='function')return snapshot;
       const agents=ctx.agents.list();
-      if(!Array.isArray(agents))return {connected:true,bridgeRevision:8,complete:false,sessions:[]};
+      if(!Array.isArray(agents))return snapshot;
       const sessions=agents.map(agent=>{
         let goal;try{goal=modeServices({sessionId:agent.id}).goals?.get(agent);}catch{return {id:agent.id,status:'unknown',runtimeKnown:false,requests:[]};}
         const armed=goal?.phase==='active'&&goal.activation==='armed';
         return {id:agent.id,status:armed||agent.status==='running'?'active':agent.status==='idle'?'idle':'unknown',runtimeKnown:['idle','running'].includes(agent.status),requests:[...questions.values()].filter(q=>q.sid===agent.id).map(q=>q.public)};
       });
       for(const question of questions.values())if(!sessions.some(s=>s.id===question.sid))sessions.push({id:question.sid,status:'waiting',runtimeKnown:true,requests:[question.public]});
-      return {connected:true,bridgeRevision:8,complete:sessions.every(s=>typeof s.id==='string'&&s.id.length>0),sessions};
+      return {...snapshot,complete:sessions.every(s=>typeof s.id==='string'&&s.id.length>0),sessions};
   }
   const idle=runtime=>runtime.complete&&runtime.sessions.every(s=>s.runtimeKnown&&s.status==='idle'&&!s.requests.length);
   const quitFailed=error=>{quitting=false;ctx.logger?.error?.('Harness native quit failed: '+String(error.message||error));};
@@ -307,7 +308,6 @@ export async function apply(ctx,config){
     }catch(error){quitFailed(error);}
   }
   async function dispatch(action,sid,body){
-    if(action==='lifecycle')return lifecycle();
     if(action==='quit'){
       if(config.plugin)throw Error('请在第三方客户端中退出应用');
       if(quitting)throw Error('Harness 正在退出，请稍后重试');
@@ -317,12 +317,13 @@ export async function apply(ctx,config){
       quitting=true;
       return {status:'accepted',pid:process.pid,generation};
     }
-    if(action==='status'){
+    if(action==='status'||action==='lifecycle'){
       const {plugin}=config;
       const revision=plugin&&body.revision!==undefined?body.revision:
         plugin?manualProtocol.revision:manualProtocol.preferredRevision;
       if(revision!==manualProtocol.revision&&revision!==11&&revision!==manualProtocol.preferredRevision)
         throw Error('DSH 插件协议不兼容，请核对网关和插件版本');
+      if(action==='lifecycle')return lifecycle(revision);
       const identity={connected:true,bridgeRevision:revision,...plugin?{plugin}:{}};
       // Authenticate commands without reloading the model catalog on every watch.
       if(plugin&&revision===manualProtocol.preferredRevision&&body.identityOnly===true)return identity;

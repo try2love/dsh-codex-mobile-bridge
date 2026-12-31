@@ -32,6 +32,7 @@ test('one manual release serves legacy catalogs, optional model services and sco
     services.modelController={catalog(){assert.equal(this,services.modelController);reads++;return catalog();}};
     const preferred=await request('status',{revision:13});
     assert.equal(preferred.value.bridgeRevision,13);
+    assert.equal((await request('lifecycle',{revision:13})).value.bridgeRevision,preferred.value.bridgeRevision);
     assert.equal(preferred.value.sessionEvents,true);
     assert.equal(preferred.value.transcriptEvents,true);
     const controller=ctx.sessionController;
