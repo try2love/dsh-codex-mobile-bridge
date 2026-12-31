@@ -22,7 +22,7 @@
       },
       "versions": [
         {
-          "version": "0.2.2",
+          "version": "0.2.3",
           "publishTimestamp": 0,
           "source": {
             "type": "npm",
