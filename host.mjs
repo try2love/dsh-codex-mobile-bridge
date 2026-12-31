@@ -11,6 +11,18 @@ export async function recordLocation(ctx,sid){
   if(saved?.header?.id!==sid||saved.location?.kind!=='jsonl'||typeof saved.location.path!=='string')return {path:null};
   return {path:saved.location.path};
 }
+// The history endpoint was renamed while its request and record formats stayed compatible.
+function historyReader(controller){
+  return typeof controller.events==='function'?controller.events:
+    typeof controller.page==='function'?controller.page:null;
+}
+async function historyPage(controller,request,signal){
+  const read=historyReader(controller);
+  if(!read)throw Error('当前 Harness 未提供历史分页接口，请检查接入组件');
+  const page=await read.call(controller,request,signal);
+  if(!Array.isArray(page?.records)||typeof page.hasMore!=='boolean')throw Error('历史分页响应无效');
+  return page;
+}
 export async function readHistoryPage(controller,row,body={},signal=new AbortController().signal){
   const limit=body.historyLimit??40;
   if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('历史页大小无效');
@@ -22,11 +34,13 @@ export async function readHistoryPage(controller,row,body={},signal=new AbortCon
   const projection=cursor?null:await controller.projections({sessionId:row.sessionId},signal);
   const seq=cursor?.seq??projection?.asOfSeq??row.projections?.asOfSeq;
   if(!Number.isSafeInteger(seq)||seq<0)throw Error('历史版本无效');
-  const page=await controller.page({address:{kind:'session',sessionId:row.sessionId},throughSeq:seq,...cursor?{beforeSeq:cursor.before}:{},maxMessages:limit},signal);
-  const rows=page.records||[],boundary=rows[0]?.event?.seq;
-  if(!Array.isArray(rows)||typeof page.hasMore!=='boolean'||page.hasMore&&(!Number.isSafeInteger(boundary)||cursor&&boundary>=cursor.before))throw Error('历史分页响应无效');
+  const page=await historyPage(controller,{address:{kind:'session',sessionId:row.sessionId},throughSeq:seq,...cursor?{beforeSeq:cursor.before}:{},maxMessages:limit},signal);
+  const rows=page.records,boundary=rows[0]?.event?.seq;
+  if(page.hasMore&&(!Number.isSafeInteger(boundary)||cursor&&boundary>=cursor.before))throw Error('历史分页响应无效');
   return {rows,seq,history:{before:page.hasMore?Buffer.from(JSON.stringify({sid:row.sessionId,seq,before:boundary})).toString('base64url'):null,hasMore:page.hasMore}};
 }
+// A projected row can change an idle session without a status transition.
+const transcriptEvents=new Set(['user/message','assistant/message','tool/call','tool/result','todo/write','turn/start','turn/end']);
 // Retain only display metadata from request headers; never forward the header itself.
 export async function historyRecords(ctx,rows,signal=new AbortController().signal){
   let selection;
@@ -43,7 +57,7 @@ export async function historyRecords(ctx,rows,signal=new AbortController().signa
   for(const row of rows){
     const event=row.event;
     if(event.type==='request/header'){selection=event.data?.header?.config;continue;}
-    if(!['user/message','assistant/message','tool/call','tool/result','todo/write','turn/start','turn/end'].includes(event.type))continue;
+    if(!transcriptEvents.has(event.type))continue;
     if(event.type==='assistant/message'&&selection){
       const modelSelection={};for(const key of ['provider','model','reasoningEffort'])if(typeof selection[key]==='string')modelSelection[key]=selection[key];
       result.push({...row,event:{...event,data:{...event.data,modelSelection}}});
@@ -91,7 +105,7 @@ export async function apply(ctx,config){
   }
   ctx.on('agent/status',event=>changed(event?.agent?.id),{global:true});
   ctx.on('session/event',(session,event)=>{
-    if(['turn/start','turn/end','user/message','assistant/message','tool/call','tool/result','compaction/end'].includes(event?.type))changed(session?.id);
+    if(transcriptEvents.has(event?.type)||event?.type==='compaction/end')changed(session?.id);
   },{global:true});
   function watchSession(sid,{cursor,waitMs=0},response){
     if(typeof sid!=='string'||!sid||sid.length>1024||!Number.isInteger(waitMs)||waitMs<0||waitMs>10000)throw Error('会话订阅参数无效');
@@ -145,7 +159,7 @@ export async function apply(ctx,config){
     return {compactSupported,compact:compactSupported&&row.running===false&&![...questions.values()].some(q=>q.sid===row.sessionId)};
   };
   const suggestions=()=>ctx.get?.('llm');
-  const capabilities=row=>({standaloneSuggestions:typeof suggestions()?.stream==='function',tasks:typeof ctx.get?.('jobs')?.list==='function'||!!ctx.get?.('subagents'),...compactCapabilities(row),resume:!!row&&typeof ctx.agents?.get==='function'&&!ctx.agents.get(row.sessionId)&&typeof ctx.sessionController.resolveAgent==='function',plan:!!modeServices(row).plan,goal:!!modeServices(row).goals,goalEdit:true,goalPause:!row||workState(row).goal?.status==='active',goalResume:!!row&&['paused','blocked'].includes(workState(row).goal?.status),goalPauseStops:true,models:typeof ctx.sessionController.selectModel==='function',manualModels:typeof ctx.sessionController.selectModel==='function',manualEffort:typeof ctx.sessionController.selectModel==='function',effort:typeof ctx.sessionController.selectModel==='function',permissions:typeof ctx.permissionPresets?.set==='function',attachments:typeof ctx.sessionController.prompt==='function',skills:typeof ctx.sessionSkillCatalog?.list==='function',queue:typeof ctx.sessionController.prompt==='function',steer:typeof ctx.sessionController.prompt==='function',fork:typeof ctx.sessionController.fork==='function',rename:!!row&&!!nativeSession(row.sessionId)&&typeof ctx.get?.('sessionTitle')?.rename==='function',organization:workspaceCapable(),archive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function',unarchive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function'});
+  const capabilities=row=>({standaloneSuggestions:typeof suggestions()?.stream==='function',tasks:typeof ctx.get?.('jobs')?.list==='function'||!!ctx.get?.('subagents'),...compactCapabilities(row),resume:!!row&&typeof ctx.agents?.get==='function'&&!ctx.agents.get(row.sessionId)&&typeof ctx.sessionController.resolveAgent==='function',plan:!!modeServices(row).plan,goal:!!modeServices(row).goals,goalEdit:true,goalPause:!row||workState(row).goal?.status==='active',goalResume:!!row&&['paused','blocked'].includes(workState(row).goal?.status),goalPauseStops:true,models:typeof ctx.sessionController.selectModel==='function',manualModels:typeof ctx.sessionController.selectModel==='function',manualEffort:typeof ctx.sessionController.selectModel==='function',effort:typeof ctx.sessionController.selectModel==='function',permissions:typeof ctx.permissionPresets?.set==='function',attachments:typeof ctx.sessionController.prompt==='function',skills:typeof ctx.sessionSkillCatalog?.list==='function',queue:typeof ctx.sessionController.prompt==='function',steer:typeof ctx.sessionController.prompt==='function',fork:!!historyReader(ctx.sessionController)&&typeof ctx.sessionController.fork==='function',rename:!!row&&!!nativeSession(row.sessionId)&&typeof ctx.get?.('sessionTitle')?.rename==='function',organization:workspaceCapable(),archive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function',unarchive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function'});
   const membership=row=>{
     if(!workspaceCapable())return {};
     const members=ctx.workspaceRegistry.list().filter(w=>w.sessionIds.includes(row.sessionId));
@@ -312,7 +326,7 @@ export async function apply(ctx,config){
       const identity={connected:true,bridgeRevision:revision,...plugin?{plugin}:{}};
       // Authenticate commands without reloading the model catalog on every watch.
       if(plugin&&revision===manualProtocol.preferredRevision&&body.identityOnly===true)return identity;
-      return {...identity,projectDirectories:true,createModels:true,sessionEvents:true,
+      return {...identity,projectDirectories:true,createModels:true,sessionEvents:true,transcriptEvents:true,
         recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',
         nativeQuit:!plugin&&typeof ctx.get?.('appExit')==='function',
         configured:(await account()).status==='configured'};
@@ -346,7 +360,7 @@ export async function apply(ctx,config){
       if(!capabilities().fork)throw Error('当前 Harness 未提供原生分支接口');
       const atSeq=Number(body.messageId);
       if(typeof body.messageId!=='string'||!/^\d+$/.test(body.messageId)||!Number.isSafeInteger(atSeq)||atSeq<0)throw Error('分支消息标识无效');
-      const page=await ctx.sessionController.page({address:{kind:'session',sessionId:sid},throughSeq:atSeq,maxMessages:1},signal());
+      const page=await historyPage(ctx.sessionController,{address:{kind:'session',sessionId:sid},throughSeq:atSeq,maxMessages:1},signal());
       const anchor=page.records?.find(record=>record.event?.seq===atSeq)?.event;
       if(anchor?.type!=='turn/end'||anchor.data?.reason?.kind!=='completed')throw Error('原回复尚未完成或已不可用，请刷新聊天后重试');
       const child=await ctx.sessionController.fork({sessionId:sid,atSeq,allowMigration:false});
